@@ -34,6 +34,7 @@ function bookingFillStatus(rgb){
   if(!/^[0-9a-f]{6}$/i.test(rgb||""))return "";
   const channels=hex=>[0,2,4].map(i=>parseInt(hex.slice(i,i+2),16));
   const sample=channels(rgb);
+  if(Math.max(...sample)-Math.min(...sample)<15)return "";
   const distance=hex=>Math.sqrt(channels(hex).reduce((sum,x,i)=>sum+(x-sample[i])**2,0));
   const light=Math.min(...Object.values(COLORS).map(pair=>distance(pair[0])));
   const dark=Math.min(...Object.values(COLORS).map(pair=>distance(pair[1])),
