@@ -61,7 +61,7 @@ assert(merges(movedTall.xml).includes("H25:J27"),"Moved event incorrectly retain
 assert(!merges(movedTall.xml).includes("H25:J29"),"Custom height should not follow a bay move");
 const changedShift=reconcileDay(pentairMaster,[],[{...pentair,start:"12:00",end:"15:00"}],styles,display);
 assert(merges(changedShift.xml).includes("E20:G22"),"AM shift change should create standard 3-high event");
-assert(merges(changedShift.xml).includes("E25:G29"),"Vacated PM event space was not preserved as a blank section");
+assert(!merges(changedShift.xml).includes("E25:G29"),"Vacated unstaffed event space should return to individual cells");
 const newStandard=reconcileDay('<worksheet><sheetData><row r="25"><c r="E25" s="2"/></row></sheetData><mergeCells count="0"></mergeCells></worksheet>',
   [],[pentair],styles,display);
 assert(merges(newStandard.xml).includes("E25:G27"),"A new event should remain standard 3 rows");
@@ -129,23 +129,27 @@ assert(merges(withNewBooking.xml).includes("E4:F6"),"New booking wasn't merged t
 assert(merges(withNewBooking.xml).includes("O9:P11"),"Unchanged existing event merge was altered");
 assert.equal(merges(withNewBooking.xml).length,2,"Added booking merged unrelated empty squares");
 
-// Previously laid-out blank sections can still be completed without crossing
-// an intentional dark divider, replacing a staff label, or merging AM into PM.
+// An existing blank section is not permission to merge other grid cells
+// in that same AM/PM band, even when the source contains a few such merges.
 const authored=emptyGrid.replace('<mergeCells count="0"></mergeCells>',
   '<mergeCells count="2"><mergeCell ref="H4:AL8"/><mergeCell ref="H9:AL13"/></mergeCells>');
 const filled=reconcileDay(authored,[],[],styles,display);
-assert(merges(filled.xml).includes("E4:G8"),"Existing AM blank section was not completed");
-assert(merges(filled.xml).includes("E9:G13"),"Existing PM blank section was not completed");
-const dividerStyles={...styles,hardDivider:(a,b,direction)=>direction==="vertical"&&a===1&&b===2};
-const divided=authored.replace('<c r="G4" s="1"/>','<c r="G4" s="2"/>')
-  .replace('<c r="G5" s="1"/>','<c r="G5" s="2"/>');
-const split=reconcileDay(divided,[],[],dividerStyles,display);
-assert(!merges(split.xml).includes("E4:G8"),"Merged across an original dark section divider");
+assert.deepEqual(merges(filled.xml),["H4:AL8","H9:AL13"],"Existing clear sections must be preserved without extending into the grid");
 const labeled=authored.replace('<c r="F4" s="1"/>',
   '<c r="F4" s="1" t="inlineStr"><is><t>Staff One</t></is></c>');
 const untouched=reconcileDay(labeled,[],[],styles,display);
-assert(cell(untouched.xml,"F4").includes("Staff One"),"Blank-area cleanup removed an employee label");
-assert(!merges(untouched.xml).includes("E4:G8"),"Blank-area cleanup covered an employee");
+assert(cell(untouched.xml,"F4").includes("Staff One"),"Employee label was lost");
+assert.deepEqual(merges(untouched.xml),["H4:AL8","H9:AL13"]);
+const partialSections=emptyGrid.replace('<mergeCells count="0"></mergeCells>',
+  '<mergeCells count="1"><mergeCell ref="K7:L8"/></mergeCells>');
+const gridBooking={...updated,name:"Grid Booking",bays:"307-309",start:"13:00",end:"15:00"};
+const plottedGrid=reconcileDay(partialSections,[],[gridBooking],styles,display);
+assert.deepEqual(merges(plottedGrid.xml).sort(),["K4:M6","K7:L8"],"A single small blank merge must not trigger giant unrelated merges");
+const movedGrid=reconcileDay(plottedGrid.xml,[],[{...gridBooking,bays:"313-314"}],styles,display);
+assert.deepEqual(merges(movedGrid.xml).sort(),["K7:L8","Q4:R6"],"Moving a booking must not create a blank event merge");
+const clearedGrid=reconcileDay(plottedGrid.xml,[],[{...gridBooking,status:"Lost"}],{...styles,bookingStatus:()=> "Tentative"},display);
+assert.deepEqual(merges(clearedGrid.xml),["K7:L8"],"Lost event must restore grid without changing an existing clear section");
+assert(!clearedGrid.xml.includes("Grid Booking"));
 
 // Real uploaded weekly masters have about 76,000 styled cells per day, most
 // outside the floorplan. Reconciliation must not process them as event cells.

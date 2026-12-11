@@ -180,97 +180,9 @@ function relocateOriginalCell(cell,newAddress,newStyle){
   return tag;
 }
 
-function mergeUnoccupiedSections(existing,sourceCells,updatedCells,styles,authoredBands){
-  // A partially staffed/current floorplan is not permission to merge all its
-  // open bay cells. Only auto-complete a zone if the SOURCE already has an
-  // intentionally pre-merged blank section within that exact AM/PM band.
-  // Otherwise keep the original individual empty cells unchanged.
-  if(!authoredBands.size)return [];
-  // A source floorplan can contain standalone grid cells where the event area
-  // should be one blank merged section. Join only genuinely empty bay cells
-  // inside each floor's AM or PM zone. Pre-existing merges and any populated
-  // cells (including moved staff names) are protected.
-  const occupied=new Set();
-  const key=(c,r)=>c+":"+r;
-  for(const m of existing){
-    if(m.c2<5||m.c1>38)continue;
-    for(let r=m.r1;r<=m.r2;r++)for(let c=Math.max(m.c1,5);c<=Math.min(m.c2,38);c++)
-      occupied.add(key(c,r));
-  }
-  const valuePresent=tag=>/<(?:v|is|f)\b/.test(tag||"");
-  for(const [address,cell] of sourceCells){
-    const p=loc(address);if(!p||p.c<5||p.c>38)continue;
-    const edited=updatedCells.get(address);
-    if(valuePresent(edited===undefined?cell.tag:edited))occupied.add(key(p.c,p.r));
-  }
-  for(const [address,tag] of updatedCells){
-    if(!valuePresent(tag))continue;
-    const p=loc(address);if(p&&p.c>=5&&p.c<=38)occupied.add(key(p.c,p.r));
-  }
-  const free=(c,r)=>!occupied.has(key(c,r));
-  // A master can have 75,000+ cells per tab. The rectangle search asks
-  // about each original boundary many times; style parsing must happen once.
-  const edgeCache=new Map();
-  const hard=(c1,r1,c2,r2,side)=>{
-    if(typeof styles.hardDivider!=="function")return false;
-    const key=c1+":"+r1+":"+c2+":"+r2+":"+side;
-    if(edgeCache.has(key))return edgeCache.get(key);
-    const a=sourceCells.get(col(c1)+r1)?.style??0;
-    const b=sourceCells.get(col(c2)+r2)?.style??0;
-    const result=styles.hardDivider(a,b,side);
-    edgeCache.set(key,result);
-    return result;
-  };
-  const result=[];
-  for(const [top,bottom] of EVENT_ROWS){
-    if(!authoredBands.has(top))continue;
-    for(let row=top;row<=bottom;row++)for(let c=5;c<=38;c++){
-      if(!free(c,row))continue;
-      let best={c1:c,c2:c,r1:row,r2:row},maxArea=1;
-      // Grow each rectangle from this empty top-left cell. Respect visible
-      // section dividers in the uploaded workbook, never only cell gridlines.
-      for(let right=c;right<=38;right++){
-        if(!free(right,row)||right>c&&hard(right-1,row,right,row,"vertical"))break;
-        for(let bottomRow=row;bottomRow<=bottom;bottomRow++){
-          let canGrow=true;
-          for(let x=c;x<=right;x++){
-            if(!free(x,bottomRow)||(bottomRow>row&&hard(x,bottomRow-1,x,bottomRow,"horizontal"))){
-              canGrow=false;break;
-            }
-          }
-          if(!canGrow)break;
-          const candidate=(right-c+1)*(bottomRow-row+1);
-          if(candidate>maxArea||(candidate===maxArea&&bottomRow-row>best.r2-best.r1)){
-            maxArea=candidate;best={c1:c,c2:right,r1:row,r2:bottomRow};
-          }
-        }
-      }
-      for(let y=best.r1;y<=best.r2;y++)for(let x=best.c1;x<=best.c2;x++)
-        occupied.add(key(x,y));
-      if(best.c1!==best.c2||best.r1!==best.r2)result.push(best);
-    }
-  }
-  return result;
-}
-function authoredBlankBands(merges,cells){
-  const result=new Set();
-  for(const area of merges){
-    if(area.c1<5||area.c2>38)continue;
-    // Event areas that cross AM/PM are not intentional blank sections.
-    const zone=EVENT_ROWS.find(([top,bottom])=>area.r1>=top&&area.r2<=bottom);
-    if(!zone)continue;
-    const anchor=cells.get(col(area.c1)+area.r1);
-    if(anchor?.text?.trim())continue; // Staff/event sections aren't blank.
-    result.add(zone[0]);
-  }
-  return result;
-}
-
 export function reconcileDay(xml,shared,events,styles,displayLines,options={}){
   const cells=readCellNodes(xml,shared,true);
   const mergeNodes=[...xml.matchAll(/<mergeCell\b[^>]*ref="([^"]+)"[^>]*\/>/g)].map(m=>areaFromRef(m[1]));
-  // Decide from the original workbook, before adding or moving any events.
-  const authoredBands=authoredBlankBands(mergeNodes,cells);
   const original=[];
   for(const m of mergeNodes){
     const address=col(m.c1)+m.r1,cell=cells.get(address);
@@ -288,7 +200,6 @@ export function reconcileDay(xml,shared,events,styles,displayLines,options={}){
       lostReports.some(e=>matchEvent(e,o))||
       (options.missingIsLost&&!options.reportNames?.some(name=>matchEvent({name},o)))
     ));
-  const lostSet=new Set(lost);
   const matched=new Map(),used=new Set(lost);
   for(const e of active){
     const matches=original.filter(o=>!used.has(o)&&matchEvent(e,o));
@@ -350,24 +261,18 @@ export function reconcileDay(xml,shared,events,styles,displayLines,options={}){
     }
     centerRemainingText(cells,alignment,styles);
     const resultXml=setCell(xml,alignment);
-    // Only finish blank sections that were already explicitly prepared in
-    // the source. Untouched empty squares must remain individual cells.
-    const finalMerges=mergeNodes.slice();
-    finalMerges.push(...mergeUnoccupiedSections(finalMerges,cells,alignment,styles,authoredBands));
-    const rebuilt=resultXml.replace(/<mergeCells\b([^>]*)>[\s\S]*?<\/mergeCells>/,block=>
-      block.replace(/\bcount="\d+"/,'count="'+finalMerges.length+'"')
-        .replace(/<mergeCell\b[^>]*\/>/g,"")
-        .replace("</mergeCells>",finalMerges.map(m=>'<mergeCell ref="'+ref(m)+'"/>').join("")+"</mergeCells>"));
-    return {xml:rebuilt,changes,warnings,placed:0};
+    // No event geometry changed. Keep the original merge list exactly as-is.
+    return {xml:resultXml,changes,warnings,placed:0};
   }
   const updates=new Map(),deleted=new Set(),newMerges=mergeNodes.slice();
   const removing=new Set([...lost,...planned.filter(p=>!p.inPlace).map(p=>p.old).filter(Boolean)]);
   function removeMerge(a){const i=newMerges.findIndex(v=>ref(v)===ref(a));if(i>=0)newMerges.splice(i,1)}
   function addMerge(a){if(a.c1!==a.c2||a.r1!==a.r2)newMerges.push(a)}
-  function clearArea(area,style,preserveCellBorders=false){
+  function clearArea(area,style,returnToGrid){
     for(let r=area.r1;r<=area.r2;r++)for(let c=area.c1;c<=area.c2;c++){
-      const address=col(c)+r;
-      updates.set(address,blankCell(address,styles.clear(preserveCellBorders?(cells.get(address)?.style??style):style)));
+      const address=col(c)+r,base=cells.get(address)?.style??style;
+      const next=returnToGrid&&styles.clearGrid?styles.clearGrid(base):styles.clear(base);
+      updates.set(address,blankCell(address,next));
     }
   }
   // First clear the old matched blocks. If a staff allocation directly below
@@ -375,10 +280,10 @@ export function reconcileDay(xml,shared,events,styles,displayLines,options={}){
   // (Stephen above Kelly is an actual example).
   for(const old of removing){
     removeMerge(old.area);
-    clearArea(old.area,old.cell.style,lostSet.has(old));
     const neighbor=staff.find(s=>s.area.c1===old.area.c1&&s.area.c2===old.area.c2&&
       (s.area.r1===old.area.r2+1||s.area.r2+1===old.area.r1)&&
       EVENT_ROWS.some(([a,b])=>Math.min(s.area.r1,old.area.r1)>=a&&Math.max(s.area.r2,old.area.r2)<=b));
+    clearArea(old.area,old.cell.style,!neighbor);
     if(neighbor){
       removeMerge(neighbor.area);
       const enlarged={...neighbor.area,r1:Math.min(neighbor.area.r1,old.area.r1),r2:Math.max(neighbor.area.r2,old.area.r2)};
@@ -387,9 +292,10 @@ export function reconcileDay(xml,shared,events,styles,displayLines,options={}){
       updates.set(neighbor.address,blankCell(neighbor.address,styles.clear(neighbor.cell.style)));
       updates.set(top,relocateOriginalCell(neighbor.cell,top,styles.staff?styles.staff(neighbor.cell.style):styles.center(neighbor.cell.style)));
       neighbor.area=enlarged;
-    }else{
-      addMerge(old.area);
+      neighbor.address=top;
     }
+    // With no adjacent staff allocation, vacated event cells revert to
+    // individual grid squares. No empty event-shaped merge is manufactured.
   }
   // Merge original staff/blank sections around each new booking. Reposition a
   // displaced staff label within the largest leftover fragment, never discard.
@@ -464,9 +370,9 @@ export function reconcileDay(xml,shared,events,styles,displayLines,options={}){
       return /<hyperlink\b/.test(cleaned)?cleaned:"";
     });
   }
-  // Complete only pre-authored empty sections. Never convert a week of
-  // individual blank squares into one giant merged floorplan section.
-  newMerges.push(...mergeUnoccupiedSections(newMerges,cells,updates,styles,authoredBands));
+  // Never invent blank merges. Only event rectangles, pre-existing sections,
+  // their necessary split fragments, and directly expanded staff allocations
+  // may be merged.
   const unique=[...new Map(newMerges.map(m=>[ref(m),m])).values()];
   // Excel cannot safely display overlapping merged cells. Fail the preview
   // and export rather than silently corrupting the uploaded weekly floorplan.

@@ -1,7 +1,7 @@
-import {exportExactFloorPlan,buildExactFloorPlan} from "./excel-export.js?v=20261211a";
-import {readWorkbookPreview} from "./floorplan-preview.js?v=20261211a";
-import {workbookDayPaths} from "./floorplan-sync.js?v=20261211a";
-import {parseCsv,reportType,buildEvents} from "./csv-import.js?v=20261211a";
+import {exportExactFloorPlan,buildExactFloorPlan} from "./excel-export.js?v=20261211b";
+import {readWorkbookPreview} from "./floorplan-preview.js?v=20261211b";
+import {workbookDayPaths} from "./floorplan-sync.js?v=20261211b";
+import {parseCsv,reportType,buildEvents} from "./csv-import.js?v=20261211b";
 import {extractSalesforceLinks,canonicalOpportunity,matchingSalesforceLink,linkForWorksheetText,safeSalesforceUrl} from "./salesforce-links.js?v=20261017a";
 let pdfjsLib=null;
 

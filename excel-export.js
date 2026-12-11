@@ -1,4 +1,4 @@
-import {reconcileDay,workbookDayPaths,parseFloorplanShared} from "./floorplan-sync.js?v=20261211a";
+import {reconcileDay,workbookDayPaths,parseFloorplanShared} from "./floorplan-sync.js?v=20261211b";
 import {applyEventHyperlinks} from "./sheet-hyperlinks.js?v=20261017a";
 /*
  * Format-preserving Excel export for FPmatic.
@@ -213,6 +213,10 @@ function recolorStyles(xml,themeXml=""){
     },
     clear(baseIndex){
       return createStyle(baseIndex,colorToFill.get("FFFFFF"),null,null,true);
+    },
+    clearGrid(baseIndex){
+      // No solid white fill: Excel's ordinary gridlines should show again.
+      return createStyle(baseIndex,0,null,null,true);
     },
     event(baseIndex,event,compact=false){
       const category=COLORS[event.category]?event.category:"Flex";
