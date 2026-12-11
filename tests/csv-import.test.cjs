@@ -95,3 +95,13 @@ buffetCases.forEach(([product,label])=>{
   assert.equal(event.package,label,"PDF package label failed for "+product);
 });
 console.log("PASS — CSV joins, package colors, duplicate product rows, bay assignments, room/golf hours, tentative statuses, and missing-bay warnings.");
+
+const lostCsv=staffingCsv+'\n'+
+  '"8:00 PM","Lost","16","","Event Golf Bays","6:00 PM","8:00 PM","10/17/2026","6:00 PM","Cancelled Party - Casey - 10.17.26"'+'\n'+
+  '"8:00 PM","Closed Lost","16","","Event Golf Bays","6:00 PM","8:00 PM","10/17/2026","6:00 PM","Closed Party - Casey - 10.17.26"';
+const lossResult=buildEvents(parseCsv(lostCsv),menus);
+assert.equal(lossResult.events.find(e=>e.name==="Cancelled Party").status,"Lost");
+assert.equal(lossResult.events.find(e=>e.name==="Closed Party").status,"Lost");
+assert(lossResult.reportContext.days.includes("2026-10-17"));
+assert(lossResult.reportContext.names.includes("Cancelled Party"));
+assert(!lossResult.reportContext.days.includes("2026-10-12"));

@@ -134,7 +134,8 @@ export function buildEvents(staffingRows,menuRows,staffFile="Event Staffing.csv"
     const date=mostCommon(rows.map(r=>isoDate(r["Event Date"])));
     const start=clock(mostCommon(rows.map(r=>r["Event Start Time"])));
     const end=clock(mostCommon(rows.map(r=>r["Event End Time"])));
-    const status=/^Definite$/i.test(mostCommon(rows.map(r=>r.Stage)))?"Definite":"Tentative";
+    const stage=mostCommon(rows.map(r=>r.Stage)).trim();
+    const status=/^(?:Closed\s+)?Lost$/i.test(stage)?"Lost":/^Definite$/i.test(stage)?"Definite":"Tentative";
     const guestsText=mostCommon(rows.map(r=>r["Guest Count"]));
     const guests=/^\d+$/.test(guestsText)?Number(guestsText):null;
     const bay=bayValue(rows),products=rows.map(r=>r["Product Name"]||"");
@@ -155,5 +156,11 @@ export function buildEvents(staffingRows,menuRows,staffFile="Event Staffing.csv"
     });
   }
   const unmatched=[...catering.keys()].filter(k=>!groups.has(k));
-  return {events,unmatched,matched:[...catering.keys()].filter(k=>groups.has(k)).length,staffCount:groups.size,menuCount:catering.size};
+  // Only infer a disappeared tentative on dates actually represented in a
+  // stage-bearing staffing report. Menu-only names remain protected.
+  const reportContext={
+    days:[...new Set(staffingRows.filter(r=>String(r.Stage||"").trim()).map(r=>isoDate(r["Event Date"])).filter(Boolean))],
+    names:[...new Set([...groups.keys(),...catering.keys()].map(opportunityTitle))]
+  };
+  return {events,unmatched,reportContext,matched:[...catering.keys()].filter(k=>groups.has(k)).length,staffCount:groups.size,menuCount:catering.size};
 }

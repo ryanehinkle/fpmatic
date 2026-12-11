@@ -266,7 +266,7 @@ function authoredBlankBands(merges,cells){
   return result;
 }
 
-export function reconcileDay(xml,shared,events,styles,displayLines){
+export function reconcileDay(xml,shared,events,styles,displayLines,options={}){
   const cells=readCellNodes(xml,shared,true);
   const mergeNodes=[...xml.matchAll(/<mergeCell\b[^>]*ref="([^"]+)"[^>]*\/>/g)].map(m=>areaFromRef(m[1]));
   // Decide from the original workbook, before adding or moving any events.
@@ -276,10 +276,21 @@ export function reconcileDay(xml,shared,events,styles,displayLines){
     const address=col(m.c1)+m.r1,cell=cells.get(address);
     if(!cell?.text)continue;
     const info=eventInfo(m,cell.text);
-    if(info&&m.c1>=5&&m.c2<=38&&EVENT_ROWS.some(([a,b])=>m.r1>=a&&m.r2<=b))original.push({...info,cell,address});
+    if(info&&m.c1>=5&&m.c2<=38&&EVENT_ROWS.some(([a,b])=>m.r1>=a&&m.r2<=b))original.push({...info,cell,address,status:styles.bookingStatus?.(cell.style)||""});
   }
-  const matched=new Map(),used=new Set();
-  for(const e of events){
+  const active=events.filter(e=>e.status!=="Lost");
+  const lostReports=events.filter(e=>e.status==="Lost");
+  // An explicit lost row never becomes a new plotted event. Missing events
+  // are treated as lost only for recognized tentative fills on report-covered
+  // dates, and only when neither report contains a matching opportunity.
+  const lost=original.filter(o=>o.status==="Tentative"&&
+    !active.some(e=>matchEvent(e,o))&&(
+      lostReports.some(e=>matchEvent(e,o))||
+      (options.missingIsLost&&!options.reportNames?.some(name=>matchEvent({name},o)))
+    ));
+  const lostSet=new Set(lost);
+  const matched=new Map(),used=new Set(lost);
+  for(const e of active){
     const matches=original.filter(o=>!used.has(o)&&matchEvent(e,o));
     if(matches.length===1){matched.set(e,matches[0]);used.add(matches[0])}
   }
@@ -290,14 +301,18 @@ export function reconcileDay(xml,shared,events,styles,displayLines){
     if(!floorBayBand(area))return [];
     return [{area,cell,address}];
   });
-  const changes=[],warnings=[],planned=[],reserved=[];
-  for(const e of events){
+  const changes=lost.map(o=>({name:o.name,type:"status",before:"Tentative",after:"Lost"}))
+    .filter((change,i,all)=>all.findIndex(x=>normalized(x.name)===normalized(change.name))===i);
+  const warnings=[],planned=[],reserved=[];
+  for(const e of active){
     const old=matched.get(e),bays=parseBays(e.bays);
     if(!bays.length){warnings.push(e.name+": no assigned bays");continue}
     const ranges=bays.map(range=>pickRow(e,range,staff,protectedEvents,reserved,old?.area));
     if(ranges.some(x=>!x)){warnings.push(e.name+": could not place without overwriting another event/staff assignment");continue}
     ranges.forEach(r=>reserved.push(r));
     if(old){
+      if(old.status==="Tentative"&&e.status==="Definite")
+        changes.push({name:e.name,type:"status",before:"Tentative",after:"Definite"});
       if(old.guests!==null&&e.guests!==null&&old.guests!==e.guests)
         changes.push({name:e.name,type:"guests",before:old.guests+"ppl",after:e.guests+"ppl"});
       const oldBays=old.bays,updatedBays=bays.map(x=>x.start+"-"+x.end).join(", ");
@@ -321,7 +336,7 @@ export function reconcileDay(xml,shared,events,styles,displayLines){
     }else changes.push({name:e.name,type:"added",before:"Not on floorplan",after:e.bays});
     for(const area of ranges)planned.push({area,event:e,old,inPlace:Boolean(old&&ref(old.area)===ref(area)),text:desiredText(e,displayLines,old)});
   }
-  if(!planned.length){
+  if(!planned.length&&!lost.length){
     const alignment=new Map();
     for(const block of staff){
       const original=block.cell;
@@ -346,19 +361,21 @@ export function reconcileDay(xml,shared,events,styles,displayLines){
     return {xml:rebuilt,changes,warnings,placed:0};
   }
   const updates=new Map(),deleted=new Set(),newMerges=mergeNodes.slice();
-  const removing=new Set([...planned].filter(p=>!p.inPlace).map(p=>p.old).filter(Boolean));
+  const removing=new Set([...lost,...planned.filter(p=>!p.inPlace).map(p=>p.old).filter(Boolean)]);
   function removeMerge(a){const i=newMerges.findIndex(v=>ref(v)===ref(a));if(i>=0)newMerges.splice(i,1)}
   function addMerge(a){if(a.c1!==a.c2||a.r1!==a.r2)newMerges.push(a)}
-  function clearArea(area,style){
-    for(let r=area.r1;r<=area.r2;r++)for(let c=area.c1;c<=area.c2;c++)
-      updates.set(col(c)+r,blankCell(col(c)+r,styles.clear(style)));
+  function clearArea(area,style,preserveCellBorders=false){
+    for(let r=area.r1;r<=area.r2;r++)for(let c=area.c1;c<=area.c2;c++){
+      const address=col(c)+r;
+      updates.set(address,blankCell(address,styles.clear(preserveCellBorders?(cells.get(address)?.style??style):style)));
+    }
   }
   // First clear the old matched blocks. If a staff allocation directly below
   // has identical bay columns, extend that staff merge into the vacated space
   // (Stephen above Kelly is an actual example).
   for(const old of removing){
     removeMerge(old.area);
-    clearArea(old.area,old.cell.style);
+    clearArea(old.area,old.cell.style,lostSet.has(old));
     const neighbor=staff.find(s=>s.area.c1===old.area.c1&&s.area.c2===old.area.c2&&
       (s.area.r1===old.area.r2+1||s.area.r2+1===old.area.r1)&&
       EVENT_ROWS.some(([a,b])=>Math.min(s.area.r1,old.area.r1)>=a&&Math.max(s.area.r2,old.area.r2)<=b));
@@ -438,6 +455,15 @@ export function reconcileDay(xml,shared,events,styles,displayLines){
   }
   centerRemainingText(cells,updates,styles);
   xml=setCell(xml,updates);
+  // Do not leave the cancelled booking's clickable link on an empty bay.
+  if(lost.length){
+    const lostRefs=new Set(lost.flatMap(o=>[o.address,ref(o.area)]));
+    xml=xml.replace(/<hyperlinks\b[^>]*>[\s\S]*?<\/hyperlinks>/g,block=>{
+      const cleaned=block.replace(/<hyperlink\b[^>]*\/>/g,tag=>
+        lostRefs.has((tag.match(/\bref="([^"]+)"/)||[])[1])?"":tag);
+      return /<hyperlink\b/.test(cleaned)?cleaned:"";
+    });
+  }
   // Complete only pre-authored empty sections. Never convert a week of
   // individual blank squares into one giant merged floorplan section.
   newMerges.push(...mergeUnoccupiedSections(newMerges,cells,updates,styles,authoredBands));

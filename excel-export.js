@@ -1,4 +1,4 @@
-import {reconcileDay,workbookDayPaths,parseFloorplanShared} from "./floorplan-sync.js?v=20261114a";
+import {reconcileDay,workbookDayPaths,parseFloorplanShared} from "./floorplan-sync.js?v=20261211a";
 import {applyEventHyperlinks} from "./sheet-hyperlinks.js?v=20261017a";
 /*
  * Format-preserving Excel export for FPmatic.
@@ -29,13 +29,48 @@ function replaceSection(xml,sectionName,transform){
   const replacement=transform(match[0]);
   return xml.replace(match[0],replacement);
 }
-function recolorStyles(xml){
+// Existing workbooks may use direct RGB fills or Excel theme/tint fills.
+function bookingFillStatus(rgb){
+  if(!/^[0-9a-f]{6}$/i.test(rgb||""))return "";
+  const channels=hex=>[0,2,4].map(i=>parseInt(hex.slice(i,i+2),16));
+  const sample=channels(rgb);
+  const distance=hex=>Math.sqrt(channels(hex).reduce((sum,x,i)=>sum+(x-sample[i])**2,0));
+  const light=Math.min(...Object.values(COLORS).map(pair=>distance(pair[0])));
+  const dark=Math.min(...Object.values(COLORS).map(pair=>distance(pair[1])),
+    ...["4472C4","4D76D6","4F81BD","FFC000","70AD47","8064A2","C0504D"].map(distance));
+  // Accept nearby manually selected variants, but never guess from a white,
+  // gray, or unrecognized fill. Favor preserving an ambiguous booking.
+  return dark<=65&&dark+25<light?"Tentative":light<=65&&light+25<dark?"Definite":"";
+}
+function themePalette(xml){
+  const order=["lt1","dk1","lt2","dk2","accent1","accent2","accent3","accent4","accent5","accent6","hlink","folHlink"];
+  return order.map(name=>{
+    const body=(xml.match(new RegExp("<(?:\\w+:)?"+name+"\\b[^>]*>([\\s\\S]*?)<\\/(?:\\w+:)?"+name+">"))||[])[1]||"";
+    return (body.match(/<(?:(?:\w+):)?sysClr\b[^>]*lastClr="([0-9A-Fa-f]{6})"/)||body.match(/<(?:(?:\w+):)?srgbClr\b[^>]*val="([0-9A-Fa-f]{6})"/)||[])[1]||"";
+  });
+}
+function existingFillRgb(tag,palette){
+  if(!/patternType="solid"/.test(tag))return "";
+  const fg=(tag.match(/<fgColor\b[^>]*\/>/)||[])[0]||"";
+  const direct=(fg.match(/\brgb="([0-9a-f]{6,8})"/i)||[])[1];
+  const theme=(fg.match(/\btheme="(\d+)"/)||[])[1];
+  const hex=direct?.slice(-6)||palette[Number(theme)]||"";
+  if(!hex)return "";
+  const tint=Number((fg.match(/\btint="([^"]+)"/)||[])[1]||0);
+  if(!tint)return hex.toUpperCase();
+  return [0,2,4].map(i=>{
+    const v=parseInt(hex.slice(i,i+2),16);
+    return Math.max(0,Math.min(255,Math.round(tint<0?v*(1+tint):v+(255-v)*tint))).toString(16).padStart(2,"0");
+  }).join("").toUpperCase();
+}
+function recolorStyles(xml,themeXml=""){
   // Append only the colors/fonts we need; keep every original master style intact.
-  const colorToFill=new Map();
+  const colorToFill=new Map(),sourceFillColors=[],palette=themePalette(themeXml);
   xml=replaceSection(xml,"fills",section=>{
     const fills=[...section.matchAll(/<fill(?:\s[^>]*)?>[\s\S]*?<\/fill>/g)];
     let count=fills.length;
     fills.forEach((hit,index)=>{
+      sourceFillColors[index]=existingFillRgb(hit[0],palette);
       const rgb=(hit[0].match(/<fgColor\b[^>]*rgb="(?:FF)?([0-9A-Fa-f]{6})"/)||[])[1];
       if(rgb)colorToFill.set(rgb.toUpperCase(),index);
     });
@@ -147,6 +182,11 @@ function recolorStyles(xml){
     return Math.max(...channels)<125;
   }
   const styleIds={
+    bookingStatus(baseIndex){
+      const xf=originals[baseIndex]||"";
+      const fillId=Number((xf.match(/\bfillId="(\d+)"/)||[])[1]||0);
+      return bookingFillStatus(sourceFillColors[fillId]);
+    },
     hardDivider(leftId,rightId,direction){
       return direction==="vertical"?
         sectionBorderEdge(leftId,"right")||sectionBorderEdge(rightId,"left"):
@@ -539,7 +579,8 @@ export async function buildExactFloorPlan({state,weekEvents,layoutDay,period,dis
   const zip=await JSZip.loadAsync(masterBytes);
   const styleFile=zip.file("xl/styles.xml");
   if(!styleFile)throw new Error("Original master has no Excel formatting table");
-  const {xml:updatedStyles,styleIds,finalize}=recolorStyles(await styleFile.async("string"));
+  const themeFile=zip.file("xl/theme/theme1.xml");
+  const {xml:updatedStyles,styleIds,finalize}=recolorStyles(await styleFile.async("string"),themeFile?await themeFile.async("string"):"");
   const workbookFile=zip.file("xl/workbook.xml");
   if(!workbookFile)throw new Error("Excel master is missing the worksheet names");
   const workbookXml=await workbookFile.async("string");
@@ -553,10 +594,19 @@ export async function buildExactFloorPlan({state,weekEvents,layoutDay,period,dis
     if(!path)throw new Error("Missing "+DAYS[day]+" worksheet");
     const original=zip.file(path);
     if(!original)throw new Error("Could not find "+DAYS[day]+" worksheet data");
-    const events=weekEvents.filter(e=>e.date===addDays(state.week,day));
+    const date=addDays(state.week,day);
+    const events=weekEvents.filter(e=>e.date===date&&e.status!=="Lost");
+    const lostEvents=(state.events||weekEvents).filter(e=>e.date===date&&e.status==="Lost");
     const masterSheetXml=await original.async("string");
     if(state.master){
-      const result=reconcileDay(masterSheetXml,shared,events,styleIds,displayLines);
+      // Do not infer losses while browsing another week or if a dated tab
+      // belongs to a different date than the uploaded reports.
+      const tabDate=(workbookXml.match(new RegExp('name="'+DAYS[day]+'\\s+(\\d{1,2})\\.(\\d{1,2})"'))||[]);
+      const correctDate=!tabDate.length||(Number(tabDate[1])===Number(date.slice(5,7))&&Number(tabDate[2])===Number(date.slice(8,10)));
+      const result=reconcileDay(masterSheetXml,shared,correctDate?[...events,...lostEvents]:events,styleIds,displayLines,{
+        missingIsLost:correctDate&&Boolean(state.reportContext?.days?.includes(date)),
+        reportNames:state.reportContext?.names||[]
+      });
       modified.set(path,lockMasterRowHeights(result.xml,masterSheetXml));
       count+=result.placed;
       changesByDay[day]=result.changes;

@@ -1,7 +1,7 @@
-import {exportExactFloorPlan,buildExactFloorPlan} from "./excel-export.js?v=20261114a";
-import {readWorkbookPreview} from "./floorplan-preview.js?v=20261114a";
-import {workbookDayPaths} from "./floorplan-sync.js?v=20261114a";
-import {parseCsv,reportType,buildEvents} from "./csv-import.js?v=20261020a";
+import {exportExactFloorPlan,buildExactFloorPlan} from "./excel-export.js?v=20261211a";
+import {readWorkbookPreview} from "./floorplan-preview.js?v=20261211a";
+import {workbookDayPaths} from "./floorplan-sync.js?v=20261211a";
+import {parseCsv,reportType,buildEvents} from "./csv-import.js?v=20261211a";
 import {extractSalesforceLinks,canonicalOpportunity,matchingSalesforceLink,linkForWorksheetText,safeSalesforceUrl} from "./salesforce-links.js?v=20261017a";
 let pdfjsLib=null;
 
@@ -15,7 +15,7 @@ const COLOR={
   "Youth":{Definite:"#F4CCCC",Tentative:"#E06666"}
 };
 const STORAGE="fpmatic-v1";
-const state={events:[],week:"",day:0,selection:"",master:null,masterName:"",files:[],showBayNumbers:true,layout:null,preview:null,changesByDay:[],previewWarning:"",salesforceLinks:[]};
+const state={events:[],week:"",day:0,selection:"",master:null,masterName:"",files:[],showBayNumbers:true,layout:null,preview:null,changesByDay:[],previewWarning:"",salesforceLinks:[],reportContext:null};
 let noticeTimer;
 function notify(msg){$("toast").textContent=msg;$("toast").classList.add("visible");clearTimeout(noticeTimer);noticeTimer=setTimeout(()=>$("toast").classList.remove("visible"),3400)}
 function pad(n){return String(n).padStart(2,"0")}
@@ -170,8 +170,8 @@ async function parsePdf(file){
   }
   return out;
 }
-function persist(){try{localStorage.setItem(STORAGE,JSON.stringify({events:state.events,week:state.week,day:state.day,files:state.files,salesforceLinks:state.salesforceLinks}))}catch(e){/* local storage may be disabled */}}
-function restore(){try{const d=JSON.parse(localStorage.getItem(STORAGE)||"null");if(d&&Array.isArray(d.events)){state.events=d.events.filter(e=>!/^Tom[\u0027\u2019]s Lessons$/i.test(String(e.name||"").trim()));state.week=d.week;state.day=d.day||0;state.files=d.files||[];state.salesforceLinks=Array.isArray(d.salesforceLinks)?d.salesforceLinks.filter(x=>safeSalesforceUrl(x.url)):[];attachSalesforceLinks()}}catch(e){}}
+function persist(){try{localStorage.setItem(STORAGE,JSON.stringify({events:state.events,week:state.week,day:state.day,files:state.files,salesforceLinks:state.salesforceLinks,reportContext:state.reportContext}))}catch(e){/* local storage may be disabled */}}
+function restore(){try{const d=JSON.parse(localStorage.getItem(STORAGE)||"null");if(d&&Array.isArray(d.events)){state.events=d.events.filter(e=>!/^Tom[\u0027\u2019]s Lessons$/i.test(String(e.name||"").trim()));state.week=d.week;state.day=d.day||0;state.files=d.files||[];state.reportContext=d.reportContext||null;state.salesforceLinks=Array.isArray(d.salesforceLinks)?d.salesforceLinks.filter(x=>safeSalesforceUrl(x.url)):[];attachSalesforceLinks()}}catch(e){}}
 function attachSalesforceLinks(){
   let matched=0;
   for(const e of state.events){
@@ -201,7 +201,7 @@ function validation(e){
   if(!baySegments(e.bays).length)issues.push("Missing or invalid bay assignment");
   return issues;
 }
-function weeksEvents(){return state.events.filter(e=>e.date&&weekOf(e.date)===state.week)}
+function weeksEvents(){return state.events.filter(e=>e.status!=="Lost"&&e.date&&weekOf(e.date)===state.week)}
 function dayEvents(){return weeksEvents().filter(e=>e.date===addDays(state.week,state.day))}
 function allIssues(){
   const out=[];
@@ -316,7 +316,7 @@ let previewToken=0;
 let exportedPreviewCache=null,pendingWorkbookBuild=null;
 function workbookExportKey(){
   // Includes every day of the selected week, not just the active tab.
-  return JSON.stringify([state.week,state.masterName,weeksEvents(),state.salesforceLinks]);
+  return JSON.stringify([state.week,state.masterName,weeksEvents(),state.events.filter(e=>e.status==="Lost"),state.reportContext,state.salesforceLinks]);
 }
 function buildWorkbookOnce(key=workbookExportKey()){
   const master=state.master;
@@ -386,7 +386,7 @@ function render(){
   const start=state.week,end=addDays(start,6),current=weeksEvents(),day=dayEvents();
   $("weekTitle").textContent=niceDate(start,{month:"long",day:"numeric"})+" – "+niceDate(end,{month:"long",day:"numeric",year:"numeric"});
   $("weekPickerLabel").textContent=niceDate(start)+" – "+niceDate(end);
-  $("fileSummary").textContent=state.files.length+" report"+(state.files.length===1?"":"s")+" · "+state.events.length+" events"+(state.masterName?" · "+state.masterName:"");
+  $("fileSummary").textContent=state.files.length+" report"+(state.files.length===1?"":"s")+" · "+state.events.filter(e=>e.status!=="Lost").length+" events"+(state.masterName?" · "+state.masterName:"");
   const issues=allIssues(),layout=layoutDay(day),missing=current.filter(e=>validation(e).length>0).length;
   $("statEvents").textContent=current.length;
   $("statPlotted").textContent=current.filter(e=>baySegments(e.bays).length>0).length;
@@ -478,6 +478,7 @@ async function runCsvReports(){
     const incoming=buildEvents(csvFiles.staffing.rows,csvFiles.menus.rows,csvFiles.staffing.file.name,csvFiles.menus.file.name);
     if(!incoming.events.length)throw new Error("No events found in Event Staffing");
     state.events=incoming.events.filter(e=>!/^Tom[\u0027\u2019]s Lessons$/i.test(e.name.trim()));attachSalesforceLinks();
+    state.reportContext=incoming.reportContext;
     state.files=[csvFiles.staffing.file.name,csvFiles.menus.file.name];
     const dates=incoming.events.filter(e=>e.date).map(e=>e.date).sort();
     state.week=dates.length?weekOf(dates[0]):weekOf(isoDate(new Date()));
@@ -485,7 +486,7 @@ async function runCsvReports(){
     $("eventSearch").value="";$("eventFilter").value="all";
     render();
     await refreshWorkbookPreview();
-    notify(incoming.events.length+" events · "+incoming.matched+" catering matches"+(incoming.unmatched.length?" · "+incoming.unmatched.length+" unmatched menus":""));
+    notify(incoming.events.filter(e=>e.status!=="Lost").length+" events · "+incoming.matched+" catering matches"+(incoming.unmatched.length?" · "+incoming.unmatched.length+" unmatched menus":""));
   }catch(error){
     console.error("FPmatic report build failed",error);
     $("reportFeedback").textContent=error.message||String(error);
@@ -495,6 +496,7 @@ async function runCsvReports(){
 async function importFiles(files){
   const all=[...files].filter(f=>/\.pdf$/i.test(f.name));if(!all.length)return notify("Choose PDF files");
   $("newUpload").disabled=true;
+  state.reportContext=null;
   let found=0;
   try{
     for(const file of all){
@@ -646,7 +648,7 @@ const drop=$("reportsDropzone");
 for(const ev of ["dragenter","dragover"])drop.addEventListener(ev,e=>{e.preventDefault();for(const box of drop.querySelectorAll(".report-file"))box.classList.add("dragging")});
 for(const ev of ["dragleave","drop"])drop.addEventListener(ev,e=>{e.preventDefault();for(const box of drop.querySelectorAll(".report-file"))box.classList.remove("dragging")});
 drop.addEventListener("drop",e=>acceptCsvFiles(e.dataTransfer.files,false));
-$("resetAll").addEventListener("click",()=>{if(!confirm("Clear all imported events and edits to start a new week?"))return;state.events=[];state.week="";state.day=0;state.selection="";state.files=[];state.salesforceLinks=[];state.master=null;state.masterName="";state.preview=null;state.changesByDay=[];$("currentFileName").textContent="Choose XLSX";$("currentBox").classList.remove("ready");$("masterPicker").textContent="Excel master";$("masterPicker").title="Load an existing Excel floor plan";csvFiles.staffing=null;csvFiles.menus=null;$("staffFileName").textContent="Choose CSV";$("menuFileName").textContent="Choose CSV";$("staffBox").classList.remove("ready");$("menuBox").classList.remove("ready");$("buildFromReports").disabled=true;$("reportFeedback").textContent="";try{localStorage.removeItem(STORAGE)}catch(e){}render();notify("Ready for a new week");});
+$("resetAll").addEventListener("click",()=>{if(!confirm("Clear all imported events and edits to start a new week?"))return;state.events=[];state.reportContext=null;state.week="";state.day=0;state.selection="";state.files=[];state.salesforceLinks=[];state.master=null;state.masterName="";state.preview=null;state.changesByDay=[];$("currentFileName").textContent="Choose XLSX";$("currentBox").classList.remove("ready");$("masterPicker").textContent="Excel master";$("masterPicker").title="Load an existing Excel floor plan";csvFiles.staffing=null;csvFiles.menus=null;$("staffFileName").textContent="Choose CSV";$("menuFileName").textContent="Choose CSV";$("staffBox").classList.remove("ready");$("menuBox").classList.remove("ready");$("buildFromReports").disabled=true;$("reportFeedback").textContent="";try{localStorage.removeItem(STORAGE)}catch(e){}render();notify("Ready for a new week");});
 async function loadCurrentFloorplan(file){
   if(!file)return;
   if(!/\.xlsx$/i.test(file.name))throw new Error("Choose an XLSX floor plan.");

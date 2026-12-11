@@ -164,3 +164,52 @@ assert(denseResult.xml.includes('<row r="107">'),"Unrelated worksheet data got r
 assert(benchmarkTime<30000,"Dense 80,000-cell source took "+benchmarkTime+" ms");
 console.log("PASS: 80k-cell floorplan reconciliation in "+benchmarkTime+" ms");
 console.log("PASS: moved birthday expands Kelly, preserves Bryce, in-place updates retain staffing, custom 16-sheet workbook selects real weekdays");
+
+
+// Status changes are derived from the original fill, not from event text.
+const statusStyles={...styles,bookingStatus:s=>s===9?"Tentative":s===3?"Definite":"",resolve:(_s,e)=>e.status==="Definite"?3:9};
+const statusMaster='<worksheet><sheetData><row r="25">'+
+  '<c r="E25" s="9" t="inlineStr"><is><t>Sample Party\n7-10\n30ppl\nTaste of TG</t></is></c>'+
+  '<c r="K25" s="3" t="inlineStr"><is><t>Confirmed Party\n7-10\n14ppl\nPleaser</t></is></c>'+
+  '</row><row r="28"><c r="E28" s="2" t="inlineStr"><is><t>Staff Member 5</t></is></c></row></sheetData>'+
+  '<mergeCells count="3"><mergeCell ref="E25:I27"/><mergeCell ref="K25:L27"/><mergeCell ref="E28:I29"/></mergeCells>'+
+  '<hyperlinks><hyperlink ref="E25" r:id="rId1"/><hyperlink ref="K25" r:id="rId2"/></hyperlinks></worksheet>';
+const statusEvent={name:"Sample Party",bays:"201-205",start:"19:00",end:"22:00",guests:30,package:"Taste of TG",category:"Buffet",status:"Definite"};
+const confirmStatus=reconcileDay(statusMaster,[],[statusEvent],statusStyles,e=>[e.name,"7-10",e.guests+"ppl",e.package]);
+assert(confirmStatus.changes.some(c=>c.type==="status"&&c.before==="Tentative"&&c.after==="Definite"));
+assert(cell(confirmStatus.xml,"E25").includes('s="3"'));
+assert(merges(confirmStatus.xml).includes("E25:I27"));
+const stillTentative=reconcileDay(statusMaster,[],[{...statusEvent,status:"Tentative"}],statusStyles,display);
+assert(!stillTentative.changes.some(c=>c.type==="status"));
+assert(cell(stillTentative.xml,"E25").includes('s="9"'));
+const cancelled=reconcileDay(statusMaster,[],[{...statusEvent,status:"Lost",bays:""}],statusStyles,display);
+assert(cancelled.changes.some(c=>c.before==="Tentative"&&c.after==="Lost"));
+assert(!cancelled.xml.includes("Sample Party"));
+assert(cancelled.xml.includes("Confirmed Party")&&cancelled.xml.includes("Staff Member 5"));
+assert(!cancelled.xml.includes('hyperlink ref="E25"')&&cancelled.xml.includes('hyperlink ref="K25"'));
+assert.equal(cancelled.placed,0);
+const disappeared=reconcileDay(statusMaster,[],[],statusStyles,display,{missingIsLost:true,reportNames:[]});
+assert(disappeared.changes.some(c=>c.after==="Lost"));
+assert(!disappeared.xml.includes("Sample Party")&&disappeared.xml.includes("Confirmed Party"));
+const menuProtected=reconcileDay(statusMaster,[],[],statusStyles,display,{missingIsLost:true,reportNames:["Sample Party"]});
+assert(menuProtected.xml.includes("Sample Party"));
+const uncovered=reconcileDay(statusMaster,[],[],statusStyles,display);
+assert(uncovered.xml.includes("Sample Party"));
+assert(!reconcileDay(statusMaster,[],[{...statusEvent,name:"Unknown Lost",status:"Lost"}],statusStyles,display).xml.includes("Unknown Lost"));
+
+// Exercise the real XLSX style lookup with all five package palettes,
+// the manually selected blue from Excel, and a theme-based fill.
+const exportSource=fs.readFileSync(path.join(__dirname,"..","excel-export.js"),"utf8");
+const colorHelpers=exportSource.slice(exportSource.indexOf("const COLORS="),exportSource.indexOf("function colName("));
+const styleTools=vm.runInNewContext(colorHelpers+"\n({bookingFillStatus,existingFillRgb,themePalette,recolorStyles,COLORS})",{});
+for(const [light,dark] of Object.values(styleTools.COLORS)){
+  assert.equal(styleTools.bookingFillStatus(light),"Definite");
+  assert.equal(styleTools.bookingFillStatus(dark),"Tentative");
+}
+assert.equal(styleTools.bookingFillStatus("4D76D6"),"Tentative");
+assert.equal(styleTools.bookingFillStatus("FFFFFF"),"");
+const theme='<a:clrScheme><a:accent1><a:srgbClr val="4472C4"/></a:accent1></a:clrScheme>';
+assert.equal(styleTools.existingFillRgb('<fill><patternFill patternType="solid"><fgColor theme="4"/></patternFill></fill>',styleTools.themePalette(theme)),"4472C4");
+const testStyles='<styleSheet><fonts count="1"><font/></fonts><fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="solid"><fgColor theme="4"/></patternFill></fill></fills><borders count="1"><border/></borders><cellXfs count="2"><xf fillId="0"/><xf fillId="1"/></cellXfs></styleSheet>';
+assert.equal(styleTools.recolorStyles(testStyles,theme).styleIds.bookingStatus(1),"Tentative");
+console.log("PASS — tentative booking status transitions, lost-only updates, fill detection, report coverage and protected staffing.");
