@@ -217,3 +217,57 @@ assert.equal(styleTools.existingFillRgb('<fill><patternFill patternType="solid">
 const testStyles='<styleSheet><fonts count="1"><font/></fonts><fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="solid"><fgColor theme="4"/></patternFill></fill></fills><borders count="1"><border/></borders><cellXfs count="2"><xf fillId="0"/><xf fillId="1"/></cellXfs></styleSheet>';
 assert.equal(styleTools.recolorStyles(testStyles,theme).styleIds.bookingStatus(1),"Tentative");
 console.log("PASS — tentative booking status transitions, lost-only updates, fill detection, report coverage and protected staffing.");
+
+
+// Current-floorplan regression: an existing 3-row AM event must shrink
+// when the latest reports add a later booking on the same pair of bays.
+const logan={name:"Early Party",bays:"219-220",start:"10:30",end:"12:30",guests:7,package:"Flex",category:"Flex",status:"Definite"};
+const zoey={name:"Later Party",bays:"219-220",start:"15:30",end:"17:30",guests:7,package:"Youth",category:"Youth",status:"Definite"};
+const stackDisplay=e=>[e.name,e.start+"-"+e.end,e.guests+"ppl",e.package];
+const stackSource='<worksheet><sheetData>'+
+  '<row r="20"><c r="W20" s="3" t="inlineStr"><is><t>Early Party&#10;1030-1230&#10;7ppl&#10;Flex&#10;EAO- Sample Host</t></is></c></row>'+
+  '<row r="23"><c r="S23" s="2" t="inlineStr"><is><t>Staff Allocation</t></is></c></row>'+
+  '</sheetData><mergeCells count="2"><mergeCell ref="W20:X22"/><mergeCell ref="S23:AD24"/></mergeCells></worksheet>';
+const orderedStackResult=reconcileDay(stackSource,[],[logan,zoey],styles,stackDisplay);
+assert.equal(orderedStackResult.placed,2,JSON.stringify(orderedStackResult.warnings));
+const stackResult=reconcileDay(stackSource,[],[zoey,logan],styles,stackDisplay);
+assert.equal(stackResult.placed,2,JSON.stringify(stackResult.warnings));
+assert.equal(stackResult.warnings.length,0);
+assert(merges(stackResult.xml).includes("W20:X21"),"Earlier event must be 2 rows high");
+assert(merges(stackResult.xml).includes("W22:X23"),"Later event must occupy the next 2 rows");
+assert(!merges(stackResult.xml).includes("W20:X22"),"Original three-row event merge was not removed");
+assert(cell(stackResult.xml,"W20").includes("Early Party")&&cell(stackResult.xml,"W20").includes("Sample Host"));
+assert(cell(stackResult.xml,"W22").includes("Later Party"));
+assert.equal((stackResult.xml.match(/Staff Allocation/g)||[]).length,1,"Staff allocation should survive exactly once");
+assert(stackResult.changes.some(c=>c.name==="Later Party"&&c.type==="added"));
+const stackAgain=reconcileDay(stackResult.xml,[],[logan,zoey],styles,stackDisplay);
+assert.equal(stackAgain.placed,2);
+assert.equal(stackAgain.warnings.length,0);
+assert(merges(stackAgain.xml).includes("W20:X21")&&merges(stackAgain.xml).includes("W22:X23"));
+assert.equal((stackAgain.xml.match(/Staff Allocation/g)||[]).length,1);
+// Both-new and partially shared bay ranges must follow the same rules.
+const blankStack=reconcileDay(emptyGrid,[],[zoey,logan],styles,stackDisplay);
+assert.equal(blankStack.placed,2);
+assert.deepEqual(merges(blankStack.xml).sort(),["W20:X21","W22:X23"]);
+const partialStack=reconcileDay(emptyGrid,[],[logan,{...zoey,bays:"220-222"}],styles,stackDisplay);
+assert.equal(partialStack.placed,2);
+assert.deepEqual(merges(partialStack.xml).sort(),["W20:X21","X22:Z23"]);
+const separatePeriods=reconcileDay(emptyGrid,[],[logan,{...zoey,start:"16:00",end:"18:00"}],styles,stackDisplay);
+assert.deepEqual(merges(separatePeriods.xml).sort(),["W20:X22","W25:X27"]);
+const lostPartner=reconcileDay(stackSource,[],[logan,{...zoey,status:"Lost"}],styles,stackDisplay);
+assert(merges(lostPartner.xml).includes("W20:X22"),"Lost bookings must not cause a compact stack");
+// Existing later booking moves below an earlier new booking rather than
+// keeping its old three-row anchor and excluding the new booking.
+const laterSource=stackSource.replace(/Early Party/g,"Later Party").replace(/1030-1230/g,"330-530")
+  .replace("</worksheet>",'<hyperlinks><hyperlink ref="W20" r:id="rId9"/></hyperlinks></worksheet>');
+const reversedStack=reconcileDay(laterSource,[],[zoey,logan],styles,stackDisplay);
+assert.equal(reversedStack.placed,2,JSON.stringify(reversedStack.warnings));
+assert(cell(reversedStack.xml,"W20").includes("Early Party"));
+assert(cell(reversedStack.xml,"W22").includes("Later Party")&&cell(reversedStack.xml,"W22").includes("Sample Host"));
+assert(reversedStack.xml.includes('<hyperlink ref="W22" r:id="rId9"/>'),"Original later booking hyperlink should move with its anchor");
+assert(!reversedStack.xml.includes('<hyperlink ref="W20" r:id="rId9"/>'));
+// Preserve an unreported existing booking instead of overwriting it.
+const protectedStack=reconcileDay(stackSource,[],[zoey],styles,stackDisplay);
+assert.equal(protectedStack.placed,0);
+assert(protectedStack.warnings.length&&cell(protectedStack.xml,"W20").includes("Early Party"));
+console.log("PASS: current floorplan stacks existing/new and two new bookings, partial overlap, chronological order, staffing, period isolation, and lost status.");

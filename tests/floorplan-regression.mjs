@@ -171,4 +171,27 @@ for(const pathname of Object.keys(originalZip.files)){
  );
 }
 console.log("PASS: two-row events stack directly, row five stays empty, and original heavy borders and all non-event workbook components are preserved.");
+// Build an actual XLSX with one event, then re-upload it as the current
+// floorplan with a second report booking. Both preview and export must use
+// the same compact stack rather than silently omitting the later booking.
+const early=event("Early party","219-220","10:30","12:30","Flex");
+const later=event("Later party","219-220","15:30","17:30","Youth");
+const addDays=(date,n)=>{const d=new Date(date+"T12:00:00Z");d.setUTCDate(d.getUTCDate()+n);return d.toISOString().slice(0,10)};
+const displayLines=e=>[e.name,e.start+"-"+e.end,e.guests+"ppl",e.package];
+const initial=await exporter.buildExactFloorPlan({state:{master:null,week:monday},weekEvents:[early],layoutDay,period,displayLines,addDays});
+const update=await exporter.buildExactFloorPlan({state:{master:await initial.blob.arrayBuffer(),week:monday},weekEvents:[later,early],layoutDay,period,displayLines,addDays});
+assert.equal(update.events,2);
+assert.deepEqual(update.skipped,[]);
+const updateZip=await JSZip.loadAsync(await update.blob.arrayBuffer()),updateSheet=await read(updateZip,"xl/worksheets/sheet1.xml");
+assert(updateSheet.includes('mergeCell ref="W20:X21"')&&updateSheet.includes('mergeCell ref="W22:X23"'));
+assert(!updateSheet.includes('mergeCell ref="W20:X22"'));
+assert(cell(updateSheet,"W20").includes("Early party"));
+assert(cell(updateSheet,"W22").includes("Later party"));
+const previewSource=fs.readFileSync(new URL("../floorplan-preview.js",import.meta.url),"utf8").replace(/^import[^\n]*\n/gm,"");
+const previewModule=await import("data:text/javascript;base64,"+Buffer.from(syncSource+"\n"+previewSource).toString("base64"));
+const snapshot=await previewModule.readWorkbookPreview(await update.blob.arrayBuffer());
+const stackRegions=snapshot.days[0].regions.filter(x=>x.area.c1===23&&x.area.c2===24&&x.area.r1>=20&&x.area.r2<=24&&x.text);
+assert.deepEqual(stackRegions.map(x=>[x.text.split("\n")[0],x.area.r1,x.area.r2]).sort(),[["Early party",20,21],["Later party",22,23]]);
+console.log("PASS: uploaded XLSX update reflows existing block into a two-event stack in actual workbook and preview.");
 process.exit(0);
+

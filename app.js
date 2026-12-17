@@ -1,6 +1,6 @@
-import {exportExactFloorPlan,buildExactFloorPlan} from "./excel-export.js?v=20261211b";
+import {exportExactFloorPlan,buildExactFloorPlan} from "./excel-export.js?v=20261217a";
 import {readWorkbookPreview} from "./floorplan-preview.js?v=20261211b";
-import {workbookDayPaths} from "./floorplan-sync.js?v=20261211b";
+import {workbookDayPaths} from "./floorplan-sync.js?v=20261217a";
 import {parseCsv,reportType,buildEvents} from "./csv-import.js?v=20261211b";
 import {extractSalesforceLinks,canonicalOpportunity,matchingSalesforceLink,linkForWorksheetText,safeSalesforceUrl} from "./salesforce-links.js?v=20261017a";
 let pdfjsLib=null;
@@ -388,8 +388,16 @@ function render(){
   $("weekPickerLabel").textContent=niceDate(start)+" – "+niceDate(end);
   $("fileSummary").textContent=state.files.length+" report"+(state.files.length===1?"":"s")+" · "+state.events.filter(e=>e.status!=="Lost").length+" events"+(state.masterName?" · "+state.masterName:"");
   const issues=allIssues(),layout=layoutDay(day),missing=current.filter(e=>validation(e).length>0).length;
+  // The workbook reconciler can reject a placement even when the plain grid
+  // fits it. Surface those actual export warnings in the Review panel.
+  const placementIssues=[];
+  if(state.preview&&state.previewWarning)for(const warning of state.previewWarning.split("\n")){
+    const event=current.find(e=>warning.startsWith(DAYS[(localDate(e.date).getDay()+6)%7]+": "+e.name+": "));
+    if(event)placementIssues.push({event,msg:warning.slice(warning.indexOf(": "+event.name+": ")+event.name.length+4)});
+  }
+  issues.push(...placementIssues);
   $("statEvents").textContent=current.length;
-  $("statPlotted").textContent=current.filter(e=>baySegments(e.bays).length>0).length;
+  $("statPlotted").textContent=current.filter(e=>baySegments(e.bays).length>0&&!placementIssues.some(x=>x.event.id===e.id)).length;
   $("statNeeds").textContent=new Set(issues.map(x=>x.event.id).concat(layout.overflow.map(x=>x.event.id))).size;
   $("statStatus").textContent=current.filter(e=>e.status==="Definite").length+" / "+current.length;
   $("dayTabs").innerHTML=DAYS.map((x,i)=>{
@@ -721,3 +729,4 @@ $("editorForm").addEventListener("submit",e=>{e.preventDefault();saveEditor()});
 $("deleteEvent").addEventListener("click",()=>{if(editId&&confirm("Delete this event from the floor plan?")){state.events=state.events.filter(x=>x.id!==editId);closeEditor();refreshWorkbookPreview();notify("Event deleted")}});
 $("editorDialog").addEventListener("close",()=>{state.selection="";render()});
 restore();render();if(state.events.length)refreshWorkbookPreview();
+

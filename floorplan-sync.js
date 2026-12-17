@@ -74,31 +74,37 @@ function matchEvent(e,old){
     (name.startsWith(known)||known.startsWith(name))&&
     Math.min(name.length,known.length)/Math.max(name.length,known.length)>0.83;
 }
-function pickRow(e,range,staffAreas,protectedEvents,reserved,preferred){
+function periodTop(e,range){
   const floor=Math.floor(range.start/100),part=(e.start&&e.end&&(Number(e.start.slice(0,2))>=16||Number(e.end.slice(0,2))>=19))?"PM":"AM";
-  const top=({3:4,2:20,1:36}[floor])+(part==="PM"?5:0);
+  return ({3:4,2:20,1:36}[floor])+(part==="PM"?5:0);
+}
+function pickRow(e,range,staffAreas,protectedEvents,reserved,preferred,stacked){
+  const top=periodTop(e,range);
   // Only a booking already occupying these EXACT bays in this same AM/PM
   // section may retain its custom-height merged block. A full-height (4/5
   // row) block is intentional in some uploaded weekly floorplans. Never
   // generate that size for a new event or after changing bays/periods.
-  if(preferred&&preferred.c1===4+range.start%100&&preferred.c2===4+range.end%100&&
+  if(!stacked&&preferred&&preferred.c1===4+range.start%100&&preferred.c2===4+range.end%100&&
      preferred.r1>=top&&preferred.r2<=top+4&&
      !protectedEvents.some(x=>hit(x.area,preferred))&&
      !reserved.some(x=>hit(x,preferred))){
     return {...preferred};
   }
-  const count=preferred?.r2-preferred?.r1+1===2?2:3; // Keep existing 2-high stack handling; never invent a 4/5-high block.
+  const count=stacked||preferred?.r2-preferred?.r1+1===2?2:3;
   const candidates=[];
   // An old position is only a hint for newly laid-out cells, not license to
   // retain its old size after a bay/period change.
-  if(preferred&&preferred.r1>=top&&preferred.r1+count-1<=top+4)candidates.push(preferred.r1);
-  for(const row of count===2?[top,top+2,top+3,top+1]:[top,top+2,top+1])if(!candidates.includes(row))candidates.push(row);
+  if(!stacked&&preferred&&preferred.r1>=top&&preferred.r1+count-1<=top+4)candidates.push(preferred.r1);
+  // For a new stack, use rows 1–2 and 3–4 in chronological order;
+  // row 5 remains available for staffing. Preserve solo custom blocks above.
+  for(const row of stacked?[top,top+2]:count===2?[top,top+2,top+3,top+1]:[top,top+2,top+1])if(!candidates.includes(row))candidates.push(row);
   for(const row of candidates){
     if(row+count-1>top+4)continue;
     const area={c1:4+range.start%100,c2:4+range.end%100,r1:row,r2:row+count-1};
     if(protectedEvents.some(x=>hit(x.area,area))||reserved.some(x=>hit(x,area)))continue;
     // A staffing block may be divided, but its assignment must have room to stay.
-    if(staffAreas.some(x=>hit(x.area,area)&&!subtract(x.area,area).length&&x.cell.text.trim()))continue;
+    if(staffAreas.some(x=>hit(x.area,area)&&x.cell.text.trim()&&
+      ![...reserved,area].reduce((pieces,placed)=>pieces.flatMap(piece=>subtract(piece,placed)),[x.area]).length))continue;
     return area;
   }
   return null;
@@ -214,13 +220,43 @@ export function reconcileDay(xml,shared,events,styles,displayLines,options={}){
   });
   const changes=lost.map(o=>({name:o.name,type:"status",before:"Tentative",after:"Lost"}))
     .filter((change,i,all)=>all.findIndex(x=>normalized(x.name)===normalized(change.name))===i);
-  const warnings=[],planned=[],reserved=[];
-  for(const e of active){
-    const old=matched.get(e),bays=parseBays(e.bays);
+  const warnings=[],planned=[];
+  // Plan against all report bookings before assigning any rows, just as the
+  // blank-master layout does. A previously 3/4/5-high block must be allowed
+  // to shrink when a second booking now shares any of its bays in this period.
+  const records=active.map(event=>({event,bays:parseBays(event.bays)}))
+    .sort((a,b)=>String(a.event.start||"").localeCompare(String(b.event.start||"")));
+  const isStacked=(record,range)=>records.some(other=>other!==record&&other.bays.some(b=>
+    b.start<=range.end&&b.end>=range.start&&periodTop(other.event,b)===periodTop(record.event,range)));
+  // If a matched existing event cannot be placed, retain its original area.
+  // Replan around it so another event cannot assume those cells were freed.
+  const failed=new Set();
+  let assignments;
+  for(;;){
+    assignments=new Map();
+    const reserved=[],protectedBlocks=[...protectedEvents,...[...failed].map(e=>matched.get(e)).filter(Boolean)];
+    let retry=false;
+    for(const record of records){
+      const {event:e,bays}=record,old=matched.get(e);
+      if(failed.has(e))continue;
+      const ranges=[];
+      for(const range of bays){
+        const area=pickRow(e,range,staff,protectedBlocks,[...reserved,...ranges],old?.area,isStacked(record,range));
+        if(!area)break;
+        ranges.push(area);
+      }
+      if(!bays.length||ranges.length!==bays.length){
+        if(old){failed.add(e);retry=true;break}
+        continue;
+      }
+      assignments.set(e,ranges);reserved.push(...ranges);
+    }
+    if(!retry)break;
+  }
+  for(const {event:e,bays} of records){
+    const old=matched.get(e),ranges=assignments.get(e);
     if(!bays.length){warnings.push(e.name+": no assigned bays");continue}
-    const ranges=bays.map(range=>pickRow(e,range,staff,protectedEvents,reserved,old?.area));
-    if(ranges.some(x=>!x)){warnings.push(e.name+": could not place without overwriting another event/staff assignment");continue}
-    ranges.forEach(r=>reserved.push(r));
+    if(!ranges){warnings.push(e.name+": could not place without overwriting another event/staff assignment");continue}
     if(old){
       if(old.status==="Tentative"&&e.status==="Definite")
         changes.push({name:e.name,type:"status",before:"Tentative",after:"Definite"});
@@ -311,7 +347,9 @@ export function reconcileDay(xml,shared,events,styles,displayLines,options={}){
         // Any cut can strand the staffing anchor in a 1-bay sliver even when
         // the new event never covers that anchor (Izack is an example).
         // Move the original styled cell into the best remaining lower area.
-        const best=staffFragment(pieces);
+        const remaining=pieces.filter(piece=>planned.every(p=>!hit(p.area,piece))||
+          planned.reduce((parts,p)=>parts.flatMap(part=>subtract(part,p.area)),[piece]).length);
+        const best=staffFragment(remaining.length?remaining:pieces);
         const previous=ownedStaff.address;
         const anchor=col(best.c1)+best.r1;
         if(previous!==anchor){
@@ -361,12 +399,25 @@ export function reconcileDay(xml,shared,events,styles,displayLines,options={}){
   }
   centerRemainingText(cells,updates,styles);
   xml=setCell(xml,updates);
-  // Do not leave the cancelled booking's clickable link on an empty bay.
-  if(lost.length){
+  // A stack can move an existing booking to a different anchor. Keep its
+  // original hyperlink with the booking, not on the newly occupied bay cell.
+  const linkMoves=new Map();
+  for(const old of removing){
+    if(lost.includes(old))continue;
+    const targets=planned.filter(p=>p.old===old);
+    const target=(targets.find(p=>p.inPlace)||targets[0])?.area;
+    if(!target)continue;
+    linkMoves.set(old.address,col(target.c1)+target.r1);
+    linkMoves.set(ref(old.area),ref(target));
+  }
+  if(lost.length||linkMoves.size){
     const lostRefs=new Set(lost.flatMap(o=>[o.address,ref(o.area)]));
     xml=xml.replace(/<hyperlinks\b[^>]*>[\s\S]*?<\/hyperlinks>/g,block=>{
-      const cleaned=block.replace(/<hyperlink\b[^>]*\/>/g,tag=>
-        lostRefs.has((tag.match(/\bref="([^"]+)"/)||[])[1])?"":tag);
+      const cleaned=block.replace(/<hyperlink\b[^>]*\/>/g,tag=>{
+        const address=(tag.match(/\bref="([^"]+)"/)||[])[1];
+        if(lostRefs.has(address))return "";
+        return linkMoves.has(address)?tag.replace(/\bref="[^"]+"/,'ref="'+linkMoves.get(address)+'"'):tag;
+      });
       return /<hyperlink\b/.test(cleaned)?cleaned:"";
     });
   }
@@ -419,3 +470,4 @@ export function getLiveEvents(xml,shared){
 }
 export const parseFloorplanCell=readCellNodes;
 export const parseFloorplanShared=readShared;
+
